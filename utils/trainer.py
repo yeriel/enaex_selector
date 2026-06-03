@@ -8,7 +8,8 @@ from sklearn.metrics import precision_score, recall_score, f1_score
 
 def train_model(model, train_loader, val_loader, epochs=100, lr=1e-3, device='cuda', save_path='best_model.pth'):
     """
-    Bucle de entrenamiento con métricas (F1-Score) y OneCycleLR (Warmup + Cosine Decay).
+    Bucle de entrenamiento con métricas (F1-Score), OneCycleLR (Warmup + Cosine Decay),
+    y optimización de memoria/velocidad con channels_last
     """
     print(f"Iniciando entrenamiento en: {device}")
     model = model.to(device)
@@ -17,23 +18,21 @@ def train_model(model, train_loader, val_loader, epochs=100, lr=1e-3, device='cu
     criterion = nn.BCEWithLogitsLoss()
     optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=0.05)
     
-    # 2. Configuración del Scheduler: OneCycleLR (Warmup + Cosine Decay)
-    # pct_start=0.1 significa que el 10% del entrenamiento (primeras 10 épocas) será de Warmup.
+    # 2. Configuración del Scheduler: OneCycleLR
     scheduler = optim.lr_scheduler.OneCycleLR(
         optimizer, 
-        max_lr=lr,                                 # El punto más alto al que llegará el LR
-        steps_per_epoch=len(train_loader),         # Cuántos batches hay por época
-        epochs=epochs,                             # Total de épocas
-        pct_start=0.1,                             # 10% de Warmup
-        anneal_strategy='cos',                     # Descenso en curva Coseno
-        div_factor=25.0,                           # El LR inicial será max_lr / 25
-        final_div_factor=10000.0                   # El LR final será enano (casi 0)
+        max_lr=lr,                                 
+        steps_per_epoch=len(train_loader),         
+        epochs=epochs,                             
+        pct_start=0.1,                             
+        anneal_strategy='cos',                     
+        div_factor=25.0,                           
+        final_div_factor=10000.0                   
     )
     
     best_val_f1 = 0.0
 
     for epoch in range(epochs):
-        # Obtenemos el LR actual para mostrarlo en consola
         current_lr = optimizer.param_groups[0]['lr']
         print(f"\n" + "="*50)
         print(f"--- ÉPOCA {epoch+1}/{epochs} | Current LR: {current_lr:.6f} ---")
@@ -49,13 +48,17 @@ def train_model(model, train_loader, val_loader, epochs=100, lr=1e-3, device='cu
         
         loop_train = tqdm(train_loader, desc="Entrenando", leave=False)
         for inputs, labels in loop_train:
-            inputs = inputs.to(device)
+            # OPTIMIZACIÓN: Aplicar channels_last a los tensores de entrada
+            inputs = inputs.to(device, memory_format=torch.channels_last)
             labels = labels.to(device).float().unsqueeze(1) 
             
             optimizer.zero_grad()
+            
+            # Forward estándar FP32
             outputs = model(inputs)
             loss = criterion(outputs, labels)
             
+            # Backward estándar FP32
             loss.backward()
             optimizer.step()
             
@@ -64,8 +67,8 @@ def train_model(model, train_loader, val_loader, epochs=100, lr=1e-3, device='cu
             
             train_loss += loss.item() * inputs.size(0)
             
-            preds = torch.round(torch.sigmoid(outputs))
-            train_preds_all.extend(preds.detach().cpu().numpy())
+            preds = torch.round(torch.sigmoid(outputs.detach()))
+            train_preds_all.extend(preds.cpu().numpy())
             train_labels_all.extend(labels.cpu().numpy())
             
             loop_train.set_postfix(loss=loss.item())
@@ -88,7 +91,8 @@ def train_model(model, train_loader, val_loader, epochs=100, lr=1e-3, device='cu
         with torch.no_grad():
             loop_val = tqdm(val_loader, desc="Validando ", leave=False)
             for inputs, labels in loop_val:
-                inputs = inputs.to(device)
+                # OPTIMIZACIÓN: channels_last también en validación
+                inputs = inputs.to(device, memory_format=torch.channels_last)
                 labels = labels.to(device).float().unsqueeze(1)
                 
                 outputs = model(inputs)

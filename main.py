@@ -15,18 +15,19 @@ if __name__ == "__main__":
         num_workers=4     
     )
 
-    # 2. Configurar el dispositivo y el modelo
+    # 1. Configurar el dispositivo
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Dispositivo detectado para entrenamiento: {device}")
     
-    # ---------------------------------------------------------
-    # CAMBIO AQUÍ: Reducimos dims y depths a solo 4 etapas
-    # ---------------------------------------------------------
+    # 2. Instanciar el modelo con las dimensiones optimizadas
     modelo = Kenaex_Detector(
-                dims=[96, 192, 384, 768], 
-                depths=[2, 2, 6, 6],
-                drop_path_rate=0.2
-            )
+        dims=[96, 192, 384, 768], 
+        depths=[2, 2, 6, 6],
+        drop_path_rate=0.2
+    )
+    
+    print("Optimizando el formato de memoria del modelo...")
+    modelo = modelo.to(device=device, memory_format=torch.channels_last)
     
     # 3. Lanzar el entrenamiento
     print("Iniciando el bucle de entrenamiento...")
