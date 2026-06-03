@@ -119,8 +119,8 @@ def run_validation(onnx_path, val_dir):
 
 if __name__ == "__main__":
     # CONFIGURACIÓN
-    MODELO_ONNX = "Kenaex_Detector_V1.onnx"
-    DATASET_VAL = "test" 
+    MODELO_ONNX = "weights/Kenaex_Detector_V1.onnx"
+    DATASET_VAL = "data/dataset/test" 
     
     # Asegúrate de tener instalados: pip install tqdm scikit-learn matplotlib seaborn
     run_validation(MODELO_ONNX, DATASET_VAL)

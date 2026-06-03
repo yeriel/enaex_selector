@@ -64,7 +64,7 @@ def get_dataloaders(train_dir, val_dir, batch_size=32, num_workers=4):
     train_transforms = transforms.Compose([
         transforms.Resize((256, 256)), # Tu requerimiento estricto de entrada
         transforms.RandomHorizontalFlip(p=0.5), # Aumento de datos básico
-        transforms.RandomRotation(15),          # Rotación leve para mayor robustez
+        transforms.RandomRotation(30),          # Rotación leve para mayor robustez
         transforms.ToTensor(),
         transforms.Normalize(mean=mean, std=std)
     ])

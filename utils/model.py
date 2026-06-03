@@ -31,10 +31,13 @@ class GRN(nn.Module):
 
 class ConvNeXtV2Block(nn.Module):
     """Bloque principal de ConvNeXtV2"""
-    def __init__(self, dim, drop_path=0.):
+    def __init__(self, dim, drop_path=0., kernel_size=7):
         super().__init__()
+        # Calculamos el padding necesario para no alterar la dimensión espacial
+        padding = kernel_size // 2 
+        
         # Depthwise Conv
-        self.dwconv = nn.Conv2d(dim, dim, kernel_size=7, padding=3, groups=dim)
+        self.dwconv = nn.Conv2d(dim, dim, kernel_size=kernel_size, padding=padding, groups=dim)
         self.norm = nn.LayerNorm(dim, eps=1e-6)
         # Pointwise Conv 1 (expansión)
         self.pwconv1 = nn.Linear(dim, 4 * dim) 
@@ -49,7 +52,7 @@ class ConvNeXtV2Block(nn.Module):
         input_tensor = x
         x = self.dwconv(x)
         
-        # Cambiamos formato para LayerNorm, Linear y GRN que operan mejor en el último canal
+        # Cambiamos formato para LayerNorm, Linear y GRN
         x = x.permute(0, 2, 3, 1) # (N, C, H, W) -> (N, H, W, C)
         x = self.norm(x)
         x = self.pwconv1(x)
@@ -63,10 +66,10 @@ class ConvNeXtV2Block(nn.Module):
 
 class Kenaex_Detector(nn.Module):
     """
-    Arquitectura customizada de ConvNeXtV2.
-    Reduce una imagen de 256x256 espacialmente hasta 1x1 mediante convoluciones.
+    Arquitectura optimizada usando Global Average Pooling.
+    Detiene las convoluciones en 8x8 y aplica Pooling para llegar a 1x1.
     """
-    def __init__(self, in_chans=3, depths=[2, 2, 2, 2, 2, 2, 2], dims=[64, 128, 256, 512, 512, 512, 512], drop_path_rate=0.):
+    def __init__(self, in_chans=3, depths=[2, 2, 6, 6], dims=[96, 192, 384, 768], drop_path_rate=0.2):
         super().__init__()
         
         self.downsample_layers = nn.ModuleList()
@@ -78,9 +81,8 @@ class Kenaex_Detector(nn.Module):
         )
         self.downsample_layers.append(stem)
         
-        # Capas de reducción espacial (Downsampling)
-        # Esto reduce: 64->32, 32->16, 16->8, 8->4, 4->2, 2->1
-        for i in range(6):
+        # Capas de reducción espacial (Solo 3 reducciones: 64->32, 32->16, 16->8)
+        for i in range(3):
             downsample_layer = nn.Sequential(
                 nn.LayerNorm(dims[i], eps=1e-6).to(memory_format=torch.channels_last),
                 nn.Conv2d(dims[i], dims[i+1], kernel_size=2, stride=2),
@@ -91,26 +93,30 @@ class Kenaex_Detector(nn.Module):
         dp_rates = [x.item() for x in torch.linspace(0, drop_path_rate, sum(depths))] 
         cur = 0
         
-        # Crear los bloques ConvNeXtV2 para cada resolución
-        for i in range(7):
+        # Crear los bloques ConvNeXtV2 (4 etapas)
+        for i in range(4):
             stage = nn.Sequential(
-                *[ConvNeXtV2Block(dim=dims[i], drop_path=dp_rates[cur + j]) for j in range(depths[i])]
+                *[ConvNeXtV2Block(dim=dims[i], drop_path=dp_rates[cur + j], kernel_size=7) for j in range(depths[i])]
             )
             self.stages.append(stage)
             cur += depths[i]
 
-        # Clasificador Fully Convolutional (Conv 1x1 directa)
+        # Global Average Pooling: Reduce de (Batch, C, 8, 8) a (Batch, C, 1, 1)
+        self.global_pool = nn.AdaptiveAvgPool2d(1)
+
+        # Clasificador (Cabeza de predicción)
         self.head = nn.Sequential(
-            nn.Conv2d(dims[-1], dims[-1] * 2, kernel_size=1), # Expande los canales (ej. 512 -> 1024)
-            nn.GELU(),                                        # Activación no lineal
-            nn.Dropout(p=0.4),                                # Evita el sobreajuste (Overfitting)
-            nn.Conv2d(dims[-1] * 2, 1, kernel_size=1)         # Contrae a la decisión final binaria
+            nn.Conv2d(dims[-1], dims[-1] * 2, kernel_size=1), # Expansión
+            nn.GELU(),                                        # Activación
+            nn.Dropout(p=0.4),                                # Regularización
+            nn.Conv2d(dims[-1] * 2, 1, kernel_size=1)         # Salida final binaria
         )
 
     def forward(self, x):
-        # x entra como (Batch, 3, 256, 256)
-        for i in range(7):
-            # Adaptación necesaria para que LayerNorm reciba los canales al final
+        # x: (Batch, 3, 256, 256)
+        
+        for i in range(4): 
+            # Adaptación para la LayerNorm que requiere canales al final
             if i == 0:
                 x = self.downsample_layers[i][0](x)
                 x = x.permute(0, 2, 3, 1)
@@ -122,23 +128,33 @@ class Kenaex_Detector(nn.Module):
                 x = x.permute(0, 3, 1, 2)
                 x = self.downsample_layers[i][1](x)
                 
+            # Pasar por el bloque ConvNeXtV2
             x = self.stages[i](x)
             
-        # Al salir del loop, la resolución es exactamente 1x1: (Batch, 512, 1, 1)
+        # Salida convolucional: (Batch, 768, 8, 8)
         
-        # Clasificación
-        x = self.head(x)      # Convolución 1x1. Salida: (Batch, 1, 1, 1)
+        # Colapso a 1x1
+        x = self.global_pool(x) # Salida: (Batch, 768, 1, 1)
         
-        # Aplanado final para compatibilidad con BCEWithLogitsLoss
-        x = x.flatten(1)      # Salida final: (Batch, 1)
+        # Predicción final
+        x = self.head(x)        # Salida: (Batch, 1, 1, 1)
+        
+        # Aplanar para la función de pérdida (BCE)
+        x = x.flatten(1)        # Salida: (Batch, 1)
         
         return x
 
 if __name__ == "__main__":
+    # Instanciar el modelo
     modelo = Kenaex_Detector()
-    tensor_prueba = torch.randn(2, 3, 256, 256) # Batch de 2 imágenes simuladas
+    
+    # Crear un tensor simulado (Batch_size=2, Channels=3, H=256, W=256)
+    tensor_prueba = torch.randn(2, 3, 256, 256)
+    
+    # Pasar por la red
     salida = modelo(tensor_prueba)
     
+    # Imprimir resultados
     print(f"Forma del tensor de entrada: {tensor_prueba.shape}")
-    print(f"Forma del tensor de salida:  {salida.shape}") # Debería imprimir torch.Size([2, 1])
-
+    print(f"Forma del tensor de salida:  {salida.shape} (Debería ser torch.Size([2, 1]))")
+    print(f"Total de parámetros: {sum(p.numel() for p in modelo.parameters() if p.requires_grad):,}")

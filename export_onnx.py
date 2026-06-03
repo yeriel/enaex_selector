@@ -53,7 +53,7 @@ def export_to_onnx(pth_path, onnx_path):
 
 if __name__ == "__main__":
     # Ajusta los nombres si guardaste tu modelo con otra versión
-    ARCHIVO_PTH = "Kenaex_Detector_V3.pth"
-    ARCHIVO_ONNX = "Kenaex_Detector_V3.onnx"
+    ARCHIVO_PTH = "Kenaex_Detector_V4.pth"
+    ARCHIVO_ONNX = "Kenaex_Detector_V4.onnx"
     
     export_to_onnx(ARCHIVO_PTH, ARCHIVO_ONNX)
