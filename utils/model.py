@@ -140,19 +140,41 @@ class Kenaex_Detector(nn.Module):
         return x
 
 if __name__ == "__main__":
-    # Instanciar el modelo
+    import torch
+
     modelo = Kenaex_Detector()
-    
-    # OPCIONAL PERO RECOMENDADO: Aplicar channels_last a nivel global para mayor velocidad en GPU
+    modelo.eval()
     modelo = modelo.to(memory_format=torch.channels_last)
-    
-    # Crear un tensor simulado y aplicarle también el memory_format
+
     tensor_prueba = torch.randn(2, 3, 256, 256).to(memory_format=torch.channels_last)
-    
-    # Pasar por la red
-    salida = modelo(tensor_prueba)
-    
-    # Imprimir resultados
-    print(f"Forma del tensor de entrada: {tensor_prueba.shape}")
-    print(f"Forma del tensor de salida:  {salida.shape} (Debería ser torch.Size([2, 1]))")
-    print(f"Total de parámetros: {sum(p.numel() for p in modelo.parameters() if p.requires_grad):,}")
+
+    print("=" * 60)
+    print(f"  INPUT:  {tuple(tensor_prueba.shape)}")
+    print("=" * 60)
+
+    x = tensor_prueba
+
+    for i in range(4):
+        # Downsample / Stem
+        x = modelo.downsample_layers[i](x)
+        label = "Stem" if i == 0 else f"Downsample {i}"
+        print(f"  [{label}]       → {tuple(x.shape)}")
+
+        # Stage (cada bloque dentro del stage)
+        for j, bloque in enumerate(modelo.stages[i]):
+            x = bloque(x)
+            print(f"    Stage {i+1} | Bloque {j+1}  → {tuple(x.shape)}")
+
+    x = modelo.global_pool(x)
+    print("-" * 60)
+    print(f"  [GlobalAvgPool]      → {tuple(x.shape)}")
+
+    x = modelo.head(x)
+    print(f"  [Head (Dropout+Conv1x1)] → {tuple(x.shape)}")
+
+    x = x.flatten(1)
+    print(f"  [Flatten]            → {tuple(x.shape)}")
+    print("=" * 60)
+    print(f"  OUTPUT FINAL:  {tuple(x.shape)}  ✓ esperado: (2, 1)")
+    print(f"  Parámetros entrenables: {sum(p.numel() for p in modelo.parameters() if p.requires_grad):,}")
+    print("=" * 60)
